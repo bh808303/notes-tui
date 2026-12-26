@@ -10,7 +10,7 @@ depends=('bash' 'coreutils' 'findutils' 'foot' 'hicolor-icon-theme' 'jq' 'micro'
 optdepends=('wl-clipboard: copy and paste with other programs'
             'ttf-jetbrains-mono-nerd: the font it was designed with')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('c1060c4e16d68b159e7f5c1b3512f2e9bda14ace21441f34174beb3e90b609cd')
 
 package() {
   cd "$pkgname-$pkgver"
