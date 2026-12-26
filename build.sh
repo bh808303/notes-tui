@@ -9,5 +9,5 @@ version=$(sed -n 's/^pkgver=//p' aur/PKGBUILD)
 # makepkg uses this file instead of downloading the release.
 git archive --prefix="notes-tui-$version/" -o "aur/notes-tui-$version.tar.gz" HEAD
 cd aur
-makepkg --force --cleanbuild --clean
+makepkg --force --cleanbuild --clean --skipchecksums # the pinned sum is that of the release
 [[ ${1:-} != --install ]] || sudo pacman -U "notes-tui-$version"-*-any.pkg.tar.zst

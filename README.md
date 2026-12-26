@@ -3,16 +3,7 @@
 A plain notepad with tabs that lives in the terminal. Everything you type is
 saved right away, and all your notes are back when you open it again.
 
-```
-[ Shopping list × ] [ Call back about the… × ] [ ideas × ] [ + ]
-──────────────────────────────────────────────────────────────────
-# Shopping list                                                  ▐
-- milk
-- coffee
-
-──────────────────────────────────────────────────────────────────
-3 lines  ·  7 words  ·  line 1, column 1  Changed 2026-12-26 00:42
-```
+![Notes with four tabs, a shopping list, and the status line](docs/screenshot.png)
 
 - Tabs named after the first line of the note, over more lines when they don't fit
 - No save button: notes are ordinary Markdown files in `~/Notes`
@@ -29,11 +20,15 @@ else, run `notes-tui --inline` in the terminal you have.
 
 ## Install
 
-On Arch Linux and Omarchy, from a copy of this repository:
+On Arch Linux and Omarchy:
 
 ```bash
-./build.sh --install
+curl -LO https://github.com/bh808303/notes-tui/releases/download/v0.1.0/notes-tui-0.1.0-1-any.pkg.tar.zst
+sudo pacman -U notes-tui-0.1.0-1-any.pkg.tar.zst
 ```
+
+pacman installs what it needs from the official repositories. To build the
+package yourself, clone this repository and run `./build.sh --install`.
 
 Then open **Notes** from the app launcher, or run `notes-tui`. On Omarchy:
 
