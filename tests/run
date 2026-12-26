@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Drives Notes in a pseudo-terminal with throwaway notes and settings.
+
+    tests/run [path to notes-tui]
+"""
+import fcntl, os, pty, re, select, shutil, struct, subprocess, sys, tempfile, termios, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+BIN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).parent.parent / "bin/notes-tui")
+
+
+class Notes:
+    def __init__(self, name, notes, **files):
+        self.root = Path(tempfile.mkdtemp(prefix="notes-tui-"))
+        self.dir = self.root / "Notes"
+        (self.root / "conf").mkdir()
+        self.dir.mkdir()
+        for file, text in notes.items():
+            (self.dir / file).write_text(text)
+        for file, text in files.items():
+            (self.root / "conf" / file.replace("_json", ".json")).write_text(text)
+        self.socket = f"notes-test-{os.getpid()}-{name}"
+        self.env = dict(os.environ, HOME=str(self.root), TERM="xterm-256color", LANG="C.UTF-8",
+                        NOTES_TUI_CONFIG=str(self.root / "conf"), NOTES_TUI_STATE=str(self.root / "state"),
+                        NOTES_TUI_SOCKET=self.socket, NOTES_TUI_DIR=str(self.dir))
+        for var in ("LC_ALL", "LC_MESSAGES", "TMUX", "NOTES_TUI_LANG"):
+            self.env.pop(var, None)
+        self.fds = []
+
+    def open(self, cols=100, rows=24, wait=2.0):
+        pid, fd = pty.fork()
+        if pid == 0:
+            time.sleep(0.2)
+            os.execve(BIN, [BIN, "--inline"], self.env)
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        self.fd = fd
+        self.fds.append(fd)
+        self.pump(wait)
+
+    def pump(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            for fd in select.select(self.fds, [], [], 0.05)[0]:
+                try:
+                    os.read(fd, 65536)
+                except OSError:
+                    self.fds.remove(fd)
+
+    def keys(self, data, wait=0.4):
+        os.write(self.fd, data)
+        self.pump(wait)
+
+    def mouse(self, button, col, row, end="M"):
+        self.keys(b"\x1b[<%d;%d;%d%s" % (button, col, row, end.encode()), 0.2)
+
+    def click(self, col, row, wait=0.8):
+        self.mouse(0, col, row)
+        self.mouse(0, col, row, "m")
+        self.pump(wait)
+
+    def tmux(self, *args):
+        return subprocess.run(["tmux", "-L", self.socket, *args], capture_output=True, text=True).stdout
+
+    def tabs(self):
+        return self.tmux("list-windows", "-F", "#{?window_active,*,}#{@title}").splitlines()
+
+    def rows(self):
+        return [int(r) for r in self.tmux("list-windows", "-F", "#{@row}").split()]
+
+    def screen(self):
+        return self.tmux("capture-pane", "-p").rstrip("\n").split("\n")
+
+    def close(self):
+        self.tmux("kill-server")
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+def same(got, want):
+    assert got == want, f"got {got!r}, want {want!r}"
+
+
+THREE = {"Note 1.md": "# Shopping\n" + "".join(f"line {i}\n" for i in range(1, 81)),
+         "Note 2.md": "Call back about the laptop on Monday\n", "Note 3.md": "```\n- code\n```\n"}
+
+
+def tabs(n):
+    n.open()
+    same(n.tabs(), ["*Shopping", "Call back about the…", "code"])
+    n.click(25, 1)
+    same(n.tabs()[1], "*Call back about the…")
+    n.keys(b"\x14", 1)
+    n.keys(b"brand new", 2.3)
+    same(n.tabs()[3], "*brand new")
+    same((n.dir / "Note 4.md").read_text().strip(), "brand new")
+    n.click(12, 1, 1.2)  # the × of the first tab
+    same(len(n.tabs()), 3)
+    assert (n.dir / "Closed/Note 1.md").exists() and not (n.dir / "Note 1.md").exists()
+
+
+def last_tab(n):
+    n.open()
+    n.keys(b"\x17", 1.3)
+    same(n.tabs(), ["*New note"])
+    same((n.dir / "Closed/Note 1.md").read_text(), "only\n")
+
+
+def crash(n):
+    n.open()
+    n.keys(b"typed ", 1.8)
+    pids = n.tmux("list-windows", "-F", "#{pane_pid}").split() + n.tmux("display", "-p", "#{pid}").split()
+    subprocess.run(["kill", "-9", *pids])
+    n.pump(0.5)
+    n.open()
+    same(len(n.tabs()), 3)
+    assert (n.dir / "Note 1.md").read_text().startswith("typed # Shopping")
+
+
+def quit_saves_only_changes(n):
+    old = time.time() - 86400
+    for file in n.dir.glob("*.md"):
+        os.utime(file, (old, old))
+    n.open()
+    n.keys(b"x", 0.1)
+    n.keys(b"\x11", 0.05)
+    first = n.tmux("display", "-p", "#{pid}")
+    n.open(wait=2.5)  # at once, while the old one is still stopping
+    assert n.tmux("display", "-p", "#{pid}") not in ("", first), "still the old server"
+    assert (n.dir / "Note 1.md").read_text().startswith("x#")
+    assert abs((n.dir / "Note 2.md").stat().st_mtime - old) < 1, "an unchanged note was saved"
+
+
+def double_start(n):
+    n.open(wait=0)
+    n.open(wait=3.5)
+    same(len(n.tabs()), 3)
+    same(len(n.tmux("list-clients").splitlines()), 1)
+
+
+def wrapping(n):
+    n.open()
+    same(n.rows(), [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3])
+    fcntl.ioctl(n.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 200, 0, 0))
+    n.pump(1.6)
+    same(max(n.rows()), 1)
+    n.click(5, 2)
+    assert n.tabs()[n.rows().index(1)].startswith("*"), n.tabs()
+
+
+def scrollbar(n):
+    n.open()
+    same(n.screen()[0][:10], "# Shopping")
+    n.mouse(0, 100, 3)
+    n.mouse(32, 100, 22)
+    n.mouse(0, 100, 22, "m")
+    assert n.screen()[-3].startswith("line 80") or n.screen()[-4].startswith("line 80"), n.screen()[-5:]
+
+
+def status(n):
+    n.open()
+    line = n.screen()[-1]
+    assert re.fullmatch(r"81 lines  ·  162 words  ·  line 1, column 1 +Changed \d{4}-\d\d-\d\d \d\d:\d\d", line.strip()), line
+    n.keys(b"\x06", 0.3)
+    n.keys(b"nosuchtext", 0.3)
+    assert n.screen()[-1].startswith("Find"), n.screen()[-1]
+    n.keys(b"\r")
+    same(n.screen()[-1].strip(), "No matches found")
+    n.keys(b"\x1b[B")
+    assert n.screen()[-1].startswith("81 lines"), n.screen()[-1]
+
+
+def settings(n):
+    n.open()
+    same(n.tabs(), ["*Nieuwe notitie"])
+    assert "regel 1, kolom 1" in n.screen()[-1] and "Gewijzigd" in n.screen()[-1], n.screen()[-1]
+    state = (n.root / "state/micro/settings.json").read_text()
+    assert '"softwrap": false' in state and '"autosave": 1' in state, state
+
+
+CASES = [(tabs, THREE, {}), (last_tab, {"Note 1.md": "only\n"}, {}), (crash, THREE, {}),
+         (quit_saves_only_changes, THREE, {}), (double_start, THREE, {}),
+         (wrapping, {f"Note {i}.md": f"a longer note name {i}\n" for i in range(1, 12)}, {}),
+         (scrollbar, THREE, {}), (status, THREE, {}),
+         (settings, {}, {"config": "language = nl   # Dutch\npadding = 14x10x3x6\n", "settings_json": '{"softwrap": false}'})]
+
+
+def run(case):
+    test, notes, files = case
+    n = Notes(test.__name__, notes, **files)
+    try:
+        test(n)
+        return test.__name__, None
+    except Exception as error:
+        return test.__name__, f"{type(error).__name__}: {error}"
+    finally:
+        n.close()
+
+
+# pty.fork in threads is safe here: the child only sleeps and execs.
+with ThreadPoolExecutor(3) as pool:
+    results = list(pool.map(run, CASES))
+for name, error in results:
+    print(("ok    " if error is None else "FAIL  ") + name + (f"\n      {error}" if error else ""))
+sys.exit(any(error for _, error in results))

@@ -1,0 +1,15 @@
+{
+    "autosave": 1,
+    "backup": false,
+    "colorscheme": "notes",
+    "ruler": false,
+    "savecursor": true,
+    "softwrap": true,
+    "statusline": true,
+    "wordwrap": true,
+    "scrollbar": true,
+    "scrollbarchar": "▐",
+    "statusformatl": "$(initlua.rule)",
+    "statusformatr": "",
+    "infobar": true
+}

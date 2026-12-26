@@ -1,0 +1,6 @@
+{
+    "Ctrl-s": "lua:initlua.save",
+    "MouseLeft": "lua:initlua.press",
+    "MouseLeftDrag": "lua:initlua.drag",
+    "MouseLeftRelease": "lua:initlua.release"
+}

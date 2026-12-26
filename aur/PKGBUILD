@@ -1,0 +1,22 @@
+# Maintainer: Rob de Jong <48572071+bh808303@users.noreply.github.com>
+pkgname=notes-tui
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Tabbed notepad for the terminal that saves as you type and reopens your notes"
+arch=('any')
+url="https://github.com/bh808303/notes-tui"
+license=('MIT')
+depends=('bash' 'coreutils' 'findutils' 'foot' 'hicolor-icon-theme' 'jq' 'micro' 'ncurses' 'tmux' 'util-linux')
+optdepends=('wl-clipboard: copy and paste with other programs'
+            'ttf-jetbrains-mono-nerd: the font it was designed with')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 bin/notes-tui "$pkgdir/usr/bin/notes-tui"
+  install -d "$pkgdir/usr/share"
+  cp -r --no-preserve=ownership share/* "$pkgdir/usr/share/"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

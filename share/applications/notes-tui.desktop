@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Notes
+Comment=Tabbed notepad for the terminal that saves as you type
+Comment[nl]=Kladblok met tabs voor de terminal dat opslaat terwijl je typt
+Exec=notes-tui
+Icon=notes-tui
+Terminal=false
+StartupWMClass=TUI.notes
+Categories=Utility;TextEditor;
+Keywords=notepad;scratchpad;markdown;notities;kladblok;

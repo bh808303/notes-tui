@@ -1,0 +1,244 @@
+#!/bin/bash
+# Notes: a tabbed notepad for the terminal. Every tab is a file in the notes
+# folder, saved as you type. The tab bar is a private tmux server, the text area
+# is micro, and the window is foot.
+
+version=0.1.0
+self=$(realpath "$0")
+share=$(realpath "${self%/*}/../share/notes-tui")
+conf=${NOTES_TUI_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/notes-tui}
+state=${NOTES_TUI_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/notes-tui}
+socket=${NOTES_TUI_SOCKET:-notes-tui}
+app_id=TUI.notes
+
+# Settings: "key = value" lines in ~/.config/notes-tui/config.
+dir="" language="" padding=""
+if [[ -r $conf/config ]]; then
+  while IFS='=' read -r key value || [[ -n $key ]]; do
+    key=${key//[[:space:]]/}
+    value=${value%%[[:space:]]#*}
+    value=${value#"${value%%[![:space:]]*}"} value=${value%"${value##*[![:space:]]}"}
+    case $key in
+    folder) dir=${value/#\~/$HOME} ;;
+    language) language=$value ;;
+    padding) padding=$value ;;
+    esac
+  done <"$conf/config"
+fi
+dir=${NOTES_TUI_DIR:-${dir:-$HOME/Notes}}
+[[ $padding =~ ^[0-9]+x[0-9]+(x[0-9]+x[0-9]+)?$ ]] || padding=14x10x3x6
+language=${NOTES_TUI_LANG:-${language:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}}}
+if [[ $language == nl* ]]; then language=nl untitled="Nieuwe notitie"; else language=en untitled="New note"; fi
+
+t() { tmux -L "$socket" -f "$share/tmux.conf" "$@"; }
+
+next_name() {
+  local n=1
+  while [[ -e "$dir/Note $n.md" || -e "$dir/Closed/Note $n.md" ]]; do ((n++)); done
+  : >"$dir/Note $n.md" && echo "Note $n.md"
+}
+
+# A tab is named after the first line with text in it. Sets $title.
+title_of() {
+  local line n=0
+  title=""
+  while (( n++ < 30 )) && { IFS= read -r line || [[ -n $line ]]; }; do
+    [[ $line =~ ^[[:space:]]*\`\`\` ]] && continue
+    line=${line//[#[:cntrl:]]/}
+    [[ $line =~ ^[[:space:]\>*-]*(.*[^[:space:]])[[:space:]]*$ ]] || continue
+    title=${BASH_REMATCH[1]:0:60}
+    [[ $title =~ [^[:space:]\>*-] ]] && break
+    title=""
+  done 2>/dev/null <"$dir/$1"
+  [[ -n $title ]] || title=$untitled
+}
+
+# Divide the tabs over as many lines as they need (tmux has room for four). With
+# more tabs than that, the names get shorter.
+layout() {
+  local ids=() names=() shown=() rows=() old=() cols=80 id note was width limit row used i w changed=()
+  while IFS=/ read -r id width note was; do # a file name has no slash
+    title_of "$note"
+    ids+=("$id"); names+=("$title"); old+=("$was")
+    # Only the tab in view is sure to have the current width.
+    [[ -n $width ]] && cols=$width
+  done < <(t list-windows -F '#{window_id}/#{?window_active,#{window_width},}/#{@note}/#{@row} #{@title}')
+  (( ${#ids[@]} )) || return 0
+  for limit in 20 14 9 5; do
+    row=0 used=0
+    for i in "${!ids[@]}"; do
+      title=${names[i]}
+      (( ${#title} > limit )) && title="${title:0:limit-1}…"
+      w=${#title}
+      [[ $title == *[!\ -~…]* ]] && w=$(printf '%s' "$title" | wc -L)
+      (( w += 7 )) # brackets, × and spaces
+      (( used > 0 && used + w - 1 > cols )) && { ((row++)); used=0; }
+      (( used += w ))
+      shown[i]=$title rows[i]=$row
+    done
+    (( used + 5 > cols )) && ((row++))
+    (( row < 4 )) && break
+  done
+  (( row > 3 )) && row=3
+  for i in "${!ids[@]}"; do
+    (( rows[i] > 3 )) && rows[i]=3
+    [[ ${old[i]} == "${rows[i]} ${shown[i]}" ]] ||
+      changed+=(set-option -w -t "${ids[i]}" @title "${shown[i]}" \; set-option -w -t "${ids[i]}" @row "${rows[i]}" \;)
+  done
+  [[ $(t show-options -gqv @lastrow) == "$row" ]] ||
+    changed+=(set-option -g @lastrow "$row" \; set-option -g status "$((row + 2))" \;)
+  (( ${#changed[@]} == 0 )) || t "${changed[@]}"
+}
+
+# open_tab <file> <new-session|new-window> [tmux options...]
+open_tab() {
+  local file=$1 how=$2 id; shift 2
+  id=$(t "$how" "$@" -P -F '#{window_id}' -c "$dir" -- micro -config-dir "$state/micro" "$file") || return 1
+  t set-option -w -t "$id" @note "$file"
+}
+
+# Save every note and stop the server that is running now, not a newer one.
+stop() {
+  local pid id i
+  pid=$(t display-message -p '#{pid}' 2>/dev/null) || return 0
+  for id in $(t list-windows -F '#{window_id}'); do t send-keys -t "$id" C-s; done
+  sleep 0.4
+  [[ $(t display-message -p '#{pid}' 2>/dev/null) == "$pid" && -z $(t list-clients) ]] && t kill-server
+  for (( i = 0; i < 20; i++ )); do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done
+}
+
+# Colors come from the Omarchy theme when there is one, else from the terminal.
+declare -A color=([foreground]=default [light_foreground]=colour7 [accent]=colour4)
+read_colors() {
+  local file=$HOME/.local/state/omarchy/current/theme/colors.toml key value
+  [[ -r $file ]] || return 0
+  while IFS='= ' read -r key value _; do
+    [[ -n ${color[$key]:-} && $value =~ ^\"(#[0-9a-fA-F]{6}) ]] && color[$key]=${BASH_REMATCH[1]}
+  done <"$file"
+}
+
+# micro writes to its config folder, so it gets one of its own, made anew from
+# the shipped files with the user's settings.json and bindings.json over them.
+prepare_micro() {
+  local file
+  mkdir -p "$state/micro/colorschemes" || return 1
+  for file in settings.json bindings.json; do
+    if [[ ! -f $conf/$file ]] ||
+      ! jq -s '.[0] * .[1]' "$share/micro/$file" "$conf/$file" >"$state/micro/$file" 2>/dev/null; then
+      [[ -f $conf/$file ]] && echo "notes-tui: $conf/$file is not valid JSON, so it is skipped." >&2
+      cat "$share/micro/$file" >"$state/micro/$file"
+    fi
+  done
+  cat "$share/micro/init.lua" >"$state/micro/init.lua"
+  printf 'include "simple"\ncolor-link scrollbar "%s"\ncolor-link statusline "%s"\ncolor-link message "%s"\n' \
+    "${color[accent]/colour4/blue}" "${color[light_foreground]/colour7/white}"{,} >"$state/micro/colorschemes/notes.micro"
+}
+
+usage() {
+  cat <<EOF
+Usage: notes-tui [OPTION]
+
+Opens Notes in a window of its own, or brings it to the front when it is open.
+
+  --inline        run in the current terminal
+  --omarchy-icon  let the icon follow the Omarchy theme
+  --help          show this help
+  --version       show the version
+
+Notes:    $dir
+Settings: $conf (config, settings.json, bindings.json, tmux.conf)
+EOF
+}
+
+case ${1:-} in
+"")
+  if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+    window=$(hyprctl clients -j 2>/dev/null | jq -r --arg c "$app_id" 'first(.[] | select(.class == $c) | .address) // empty' 2>/dev/null)
+    if [[ -n $window ]]; then
+      # Hyprland takes Lua dispatchers or the older form, depending on its config.
+      hyprctl dispatch "hl.dsp.focus({ window = \"address:$window\" })" >/dev/null 2>&1 ||
+        hyprctl dispatch focuswindow "address:$window" >/dev/null
+      exit
+    fi
+  fi
+  window=(foot --app-id="$app_id" --title=Notes --override=pad="$padding" "$self" --inline)
+  if [[ -t 0 ]]; then
+    setsid -f "${window[@]}" >/dev/null 2>&1
+  else
+    exec "${window[@]}"
+  fi
+  ;;
+--inline)
+  mkdir -p "$dir/Closed" "$state" || exit 1
+  # One start at a time, so a double click does not open every note twice.
+  exec 9>"$state/start.lock"
+  flock 9
+  # Left running without a window: start afresh, so changed settings apply. One
+  # that was started a moment ago gets the time to open its window.
+  if t has-session 2>/dev/null && [[ -z $(t list-clients) ]]; then
+    sleep 0.4
+    [[ -n $(t list-clients) ]] || stop
+  fi
+  if ! t has-session 2>/dev/null; then
+    read_colors
+    prepare_micro || exit 1
+    # Untouched empty notes are not worth reopening.
+    find "$dir" -maxdepth 1 -type f -name 'Note *.md' -empty -delete
+    mapfile -d '' -t notes < <(find "$dir" -maxdepth 1 -type f ! -name '.*' -printf '%P\0' | sort -zV)
+    (( ${#notes[@]} )) || notes=("$(next_name)")
+    export NOTES_TUI_BIN=$self NOTES_TUI_CONFIG=$conf NOTES_TUI_STATE=$state \
+      NOTES_TUI_SOCKET=$socket NOTES_TUI_DIR=$dir NOTES_TUI_LANG=$language
+    open_tab "${notes[0]}" new-session -d -s notes -x "$(tput cols)" -y "$(tput lines)" 9>&- || exit 1
+    for note in "${notes[@]:1}"; do open_tab "$note" new-window -d; done
+    t set -g @fg "${color[foreground]}" \; set -g @dim "${color[light_foreground]}" \; set -g @accent "${color[accent]}"
+  fi
+  layout
+  exec 9>&-
+  exec tmux -L "$socket" attach-session -d
+  ;;
+
+# The options below are for the tab bar itself.
+--titles) # every second, and when the window changes size
+  layout
+  exit 0
+  ;;
+--new)
+  open_tab "$(next_name)" new-window
+  layout
+  ;;
+--close)
+  # Closing keeps the note in Closed/; only an empty one is dropped.
+  id=$2
+  note=$(t show-options -wqv -t "$id" @note)
+  [[ -n $note ]] || exit 0
+  t send-keys -t "$id" C-s
+  sleep 0.2
+  (( $(t list-windows | wc -l) > 1 )) || open_tab "$(next_name)" new-window
+  t kill-window -t "$id"
+  layout
+  if [[ -s $dir/$note ]]; then
+    target=$dir/Closed/$note n=2
+    while [[ -e $target ]]; do target="$dir/Closed/$n $note"; ((n++)); done
+    mv -n -- "$dir/$note" "$target"
+  else
+    rm -f -- "$dir/$note"
+  fi
+  ;;
+--quit)
+  # Close the window at once, then save and stop.
+  t detach-client -s notes
+  stop
+  ;;
+
+--omarchy-icon)
+  command -v omarchy-theme-set-icons >/dev/null || { echo "notes-tui: this is not an Omarchy system." >&2; exit 1; }
+  install -Dm644 "$share/omarchy-icon.svg.tpl" "$HOME/.config/omarchy/icons/papercraft/notes-tui.svg.tpl" &&
+    omarchy-theme-set-icons && echo "The Notes icon now follows the Omarchy theme (Papercraft icon set)."
+  ;;
+--version) echo "notes-tui $version" ;;
+--help | -h) usage ;;
+*)
+  usage >&2
+  exit 2
+  ;;
+esac
