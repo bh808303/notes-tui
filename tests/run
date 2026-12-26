@@ -27,6 +27,7 @@ class Notes:
         for var in ("LC_ALL", "LC_MESSAGES", "TMUX", "NOTES_TUI_LANG"):
             self.env.pop(var, None)
         self.fds = []
+        self.output = b""
 
     def open(self, cols=100, rows=24, wait=2.0):
         pid, fd = pty.fork()
@@ -43,7 +44,7 @@ class Notes:
         while time.time() < end:
             for fd in select.select(self.fds, [], [], 0.05)[0]:
                 try:
-                    os.read(fd, 65536)
+                    self.output += os.read(fd, 65536)
                 except OSError:
                     self.fds.remove(fd)
 
@@ -177,7 +178,16 @@ def settings(n):
     assert '"softwrap": false' in state and '"autosave": 1' in state, state
 
 
-CASES = [(tabs, THREE, {}), (last_tab, {"Note 1.md": "only\n"}, {}), (crash, THREE, {}),
+def theme(n):
+    colors = n.root / ".local/state/omarchy/current/theme/colors.toml"
+    colors.parent.mkdir(parents=True)
+    colors.write_text('mode = "dark"\n\naccent = "#e68e0d"\n\n# comment\nlight_foreground = "#8a8a8d"\n')
+    n.open()
+    same(n.tmux("show", "-gv", "@accent").strip(), "#e68e0d")
+    assert b": line " not in n.output, n.output[:200]
+
+
+CASES = [(theme, THREE, {}), (tabs, THREE, {}), (last_tab, {"Note 1.md": "only\n"}, {}), (crash, THREE, {}),
          (quit_saves_only_changes, THREE, {}), (double_start, THREE, {}),
          (wrapping, {f"Note {i}.md": f"a longer note name {i}\n" for i in range(1, 12)}, {}),
          (scrollbar, THREE, {}), (status, THREE, {}),
